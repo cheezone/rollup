@@ -51,7 +51,7 @@ export const collectModuleScopes = (
 	return moduleScopes;
 };
 
-const convertOriginalScope = ({
+export const convertOriginalScope = ({
 	children,
 	end,
 	isStackFrame,

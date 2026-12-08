@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { encode } = require('@jridgewell/sourcemap-codec');
 const { default: MagicString } = require('magic-string');
-const { decodeScopes } = require('../../../helpers/decodedScopes.js');
+const { decodeScopes, findScopeProblems } = require('../../../helpers/decodedScopes.js');
 
 const loadedCode =
 	'export function double(value) {\n\treturn value * 2;\n}\n\nconsole.log(double(1));\n';
@@ -23,7 +23,8 @@ const transformWithComment = (code, comment) => {
 	return { code: magicString.toString(), map: magicString.generateMap({ hires: true }) };
 };
 
-let combinedScopes = null;
+let combinedMap = null;
+let combinedCode = null;
 
 module.exports = defineTest({
 	description: 'keeps the plugin scopes of the combined sourcemap a transform reads',
@@ -43,7 +44,8 @@ module.exports = defineTest({
 				name: 'combined-sourcemap',
 				transform(code, id) {
 					if (!id.endsWith('transformed.js')) return null;
-					combinedScopes = this.getCombinedSourcemap().scopes;
+					combinedMap = this.getCombinedSourcemap();
+					combinedCode = code;
 					return transformWithComment(code, '// second');
 				}
 			}
@@ -54,13 +56,28 @@ module.exports = defineTest({
 		assert.ok(code.includes('// first'));
 		assert.ok(code.includes('// second'));
 		assert.equal(originalScopes.length, map.sources.length);
-		assert.deepEqual(combinedScopes, ['BGAAA,CEA']);
+		assert.deepEqual(combinedMap.scopes, ['BGAAA,CEA']);
+
+		// The combined map is complete: its ranges are derived from its own mappings so that
+		// a plugin can use it like any other map with scope information.
+		const serializedCombinedMap = JSON.parse(combinedMap.toString());
+		assert.equal(serializedCombinedMap.scopes.length, 1);
+		const { generatedRanges } = decodeScopes(serializedCombinedMap);
+		assert.equal(generatedRanges.length, 1);
+		const [moduleRange] = generatedRanges;
+		const originalIndex = serializedCombinedMap.sources.findIndex(source =>
+			source.endsWith('/original.js')
+		);
+		assert.ok(originalIndex >= 0, 'expected original.js in the sources of the combined map');
+		assert.deepEqual(moduleRange.definition, { scope: 0, source: originalIndex });
+		assert.equal(moduleRange.stackFrameType, 'original');
+		assert.deepEqual(findScopeProblems(serializedCombinedMap, combinedCode), []);
 
 		// Reading the combined map replaces the chain of the module, so the scopes of the
 		// module's bottom-most map have to be part of the combined map to survive.
-		const originalIndex = map.sources.findIndex(source => source.endsWith('/original.js'));
-		assert.ok(originalIndex >= 0, 'expected original.js in the sources');
-		const [moduleScope] = originalScopes[originalIndex];
+		const bundleOriginalIndex = map.sources.findIndex(source => source.endsWith('/original.js'));
+		assert.ok(bundleOriginalIndex >= 0, 'expected original.js in the sources');
+		const [moduleScope] = originalScopes[bundleOriginalIndex];
 		assert.equal(names[moduleScope.kind], 'module');
 		assert.deepEqual(moduleScope.start, { column: 0, line: 0 });
 		assert.deepEqual(moduleScope.end, { column: 0, line: 4 });

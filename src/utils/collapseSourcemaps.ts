@@ -7,10 +7,16 @@ import type {
 	SourceMapSegment
 } from '../rollup/types';
 import { decodedSourcemap, resetSourcemapCache } from './decodedSourcemap';
+import { convertOriginalScope, generateSourcemapScopes } from './generateSourcemapScopes';
 import { LOGLEVEL_WARN } from './logging';
 import { error, logConflictingSourcemapSources, logSourcemapBroken } from './logs';
 import { basename, dirname, relative, resolve } from './path';
-import { encodeScopes, type OriginalScope, tryDecodeOriginalScopes } from './sourcemapScopes';
+import {
+	type EncodedScopes,
+	encodeScopes,
+	type OriginalScope,
+	tryDecodeOriginalScopes
+} from './sourcemapScopes';
 
 class Source {
 	readonly content: string | null;
@@ -338,15 +344,46 @@ const collectBottomSourceTrees = (
 	return hasTrees ? treesBySource : null;
 };
 
+const encodeBottomScopes = (
+	generatedCode: string,
+	mappings: SourceMapSegment[][],
+	names: string[],
+	treesBySource: (OriginalScope[] | null)[]
+): EncodedScopes => {
+	try {
+		return generateSourcemapScopes(
+			generatedCode,
+			mappings,
+			names,
+			treesBySource.map(roots =>
+				roots ? { bindings: null, roots: roots.map(convertOriginalScope) } : null
+			)
+		);
+	} catch {
+		// The mappings of the plugin cannot be turned into ranges, but its scopes are
+		// still worth keeping. Only this map loses its ranges, the bundle derives its own
+		// from the final mappings.
+		return encodeScopes({ names, ranges: [], scopes: treesBySource });
+	}
+};
+
 export function collapseSourcemap(
 	id: string,
 	originalCode: string,
 	originalSourcemap: ExistingDecodedSourceMap | null,
 	sourcemapChain: readonly DecodedSourceMapOrMissing[],
+	generatedCode: string,
 	log: LogHandler
 ): (ExistingDecodedSourceMap & { sources: string[] }) | null {
+	// A bottom-most map that only contributes its scopes still has to be traced to add
+	// the ranges that make those scopes usable.
+	const needsRanges =
+		originalSourcemap != null &&
+		Array.isArray(originalSourcemap.scopes) &&
+		!originalSourcemap.ranges;
 	if (
 		sourcemapChain.length === 0 &&
+		!needsRanges &&
 		(!originalSourcemap || hasOnlyNamedSources(originalSourcemap))
 	) {
 		return originalSourcemap;
@@ -368,15 +405,19 @@ export function collapseSourcemap(
 	if (!treesBySource) {
 		return decodedSourcemap({ mappings, names, sources, sourcesContent, version: 3 });
 	}
-	const encodedScopes = encodeScopes({ names, ranges: [], scopes: treesBySource });
-	return decodedSourcemap({
+	const encodedScopes = encodeBottomScopes(generatedCode, mappings, names, treesBySource);
+	const map = {
 		mappings,
 		names: encodedScopes.names,
-		scopes: encodedScopes.scopes,
 		sources,
 		sourcesContent,
 		version: 3
-	});
+	};
+	return decodedSourcemap(
+		encodedScopes.ranges.length === 0
+			? { ...map, scopes: encodedScopes.scopes }
+			: { ...map, ranges: encodedScopes.ranges, scopes: encodedScopes.scopes }
+	);
 }
 
 function hasOnlyNamedSources(

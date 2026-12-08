@@ -157,11 +157,15 @@ export default async function transform(
 						return pluginContext.error(error_);
 					},
 					getCombinedSourcemap() {
+						// The code the chain describes is the code the last plugin returned.
+						// A plugin that returns null as its map invalidates that assumption
+						// as soon as it moves code.
 						const combinedMap = collapseSourcemap(
 							id,
 							originalCode,
 							originalSourcemap,
 							sourcemapChain,
+							currentSource,
 							options.onLog
 						);
 						if (!combinedMap) {
@@ -181,7 +185,12 @@ export default async function transform(
 							sourcesContent: combinedMap.sourcesContent!
 						});
 						if (combinedMap.scopes) {
-							Object.assign(sourceMap, { scopes: combinedMap.scopes });
+							Object.assign(
+								sourceMap,
+								combinedMap.ranges
+									? { ranges: combinedMap.ranges, scopes: combinedMap.scopes }
+									: { scopes: combinedMap.scopes }
+							);
 						}
 						return sourceMap;
 					},
