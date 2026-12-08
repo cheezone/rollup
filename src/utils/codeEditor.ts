@@ -11,11 +11,11 @@ interface MagicStringWithSourcemapLocations extends MagicString {
 }
 
 // The locations are a hidden field of MagicString that is only read when
-// generating a map without "hires". A module keeps its parsed buffer alive, so
-// the section can be installed without copying it.
+// generating a map without "hires". A view into the parsed buffer keeps the
+// whole buffer alive, so callers that would otherwise release it pass a copy.
 export function primeSourcemapLocations(
 	magicString: MagicString,
-	sourcemapLocations: Uint32Array | null
+	sourcemapLocations: Uint32Array | null | undefined
 ): void {
 	if (!sourcemapLocations) {
 		throw corruptedBufferError('the sourcemap locations section is missing');
@@ -41,27 +41,23 @@ export const createCodeEditor = (
 ): CodeEditor => new CodeEditorWithScopes(code, astBuffer, includeScopes);
 
 class CodeEditorWithScopes extends MagicString {
-	// Only read to build the scope tree if the editor includes scopes.
-	readonly #astBuffer: AstBuffer;
-	readonly #code: string;
-	readonly #includeScopes: boolean;
-	#rootScopes: readonly ScopeDescription[] | undefined;
+	readonly #rootScopes: readonly ScopeDescription[] | null;
 
 	constructor(code: string, astBuffer: AstBuffer, includeScopes: boolean) {
 		super(code);
-		this.#astBuffer = astBuffer;
-		this.#code = code;
-		this.#includeScopes = includeScopes;
-		primeSourcemapLocations(this, getSourcemapLocations(astBuffer));
+		// The scope tree and the sourcemap locations are the only parts of the parsed
+		// buffer the editor needs, and it must not keep the buffer alive.
+		this.#rootScopes = includeScopes ? getScopes(astBuffer, code) : null;
+		primeSourcemapLocations(this, getSourcemapLocations(astBuffer)?.slice());
 	}
 
 	override generateMap(options?: CodeEditorMapOptions): SourceMap {
-		if (!this.#includeScopes) {
+		if (!this.#rootScopes) {
 			return super.generateMap(options);
 		}
 		const decoded = this.generateDecodedMap(options);
 		const encoded = generateSourcemapScopes(this.toString(), decoded.mappings, decoded.names, [
-			{ bindings: null, roots: (this.#rootScopes ??= getScopes(this.#astBuffer, this.#code)) }
+			{ bindings: null, roots: this.#rootScopes }
 		]);
 		const map = new SourceMap(decoded);
 		attachSourcemapScopes(map, encoded);
