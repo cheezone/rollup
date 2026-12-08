@@ -69,15 +69,25 @@ export const convertOriginalScope = ({
 	variables: variables.map(name => ({ name, variable: null }))
 });
 
+const pluginSourceScopes = new WeakMap<ExistingDecodedSourceMap, (SourceScopes | null)[]>();
+
 export const getPluginSourceScopes = (
-	{ names, scopes }: ExistingDecodedSourceMap,
+	map: ExistingDecodedSourceMap,
 	sourceIndex: number
 ): SourceScopes | null => {
-	const encoded = Array.isArray(scopes) ? scopes[sourceIndex] : null;
-	const decoded = encoded == null ? null : tryDecodeOriginalScopes(encoded, names);
-	return decoded && decoded.length > 0
-		? { bindings: null, roots: decoded.map(convertOriginalScope) }
-		: null;
+	let scopesBySource = pluginSourceScopes.get(map);
+	if (!scopesBySource) {
+		pluginSourceScopes.set(map, (scopesBySource = []));
+	}
+	if (!(sourceIndex in scopesBySource)) {
+		const encoded = Array.isArray(map.scopes) ? map.scopes[sourceIndex] : null;
+		const decoded = encoded == null ? null : tryDecodeOriginalScopes(encoded, map.names);
+		scopesBySource[sourceIndex] =
+			decoded && decoded.length > 0
+				? { bindings: null, roots: decoded.map(convertOriginalScope) }
+				: null;
+	}
+	return scopesBySource[sourceIndex];
 };
 
 const isBeforeOrEqual = (position: Position, line: number, column: number): boolean =>
